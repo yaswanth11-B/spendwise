@@ -5,7 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
-export default function AuthForm({ mode }: { mode: "login" | "register" }) {
+export default function AuthForm({
+  mode,
+  showRegistrationConfirmation = false,
+}: {
+  mode: "login" | "register";
+  showRegistrationConfirmation?: boolean;
+}) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -40,6 +46,23 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
           setPending(false);
           return;
         }
+
+        const result: unknown = await response.json();
+        if (
+          response.status !== 201 ||
+          typeof result !== "object" ||
+          result === null ||
+          !("success" in result) ||
+          result.success !== true
+        ) {
+          setError("We couldn’t create your account with those details.");
+          setPending(false);
+          return;
+        }
+
+        router.replace("/login?registered=1");
+        router.refresh();
+        return;
       }
 
       const result = await signIn("credentials", {
@@ -77,7 +100,9 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
         <p className="auth-intro">
           {isRegister
             ? "Create your account and get a clearer view of your money."
-            : "Sign in to pick up where you left off."}
+            : showRegistrationConfirmation
+              ? "Continue by signing in to access SpendWise."
+              : "Sign in to pick up where you left off."}
         </p>
 
         <form className="auth-form" onSubmit={handleSubmit}>

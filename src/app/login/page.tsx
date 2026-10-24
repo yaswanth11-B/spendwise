@@ -3,16 +3,26 @@ import AuthForm from "@/components/auth-form";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
-export default function LoginPage() {
+type LoginPageProps = {
+  searchParams: Promise<{ registered?: string | string[] }>;
+};
+
+export default function LoginPage({ searchParams }: LoginPageProps) {
   return (
     <Suspense fallback={<main className="auth-page">Loading…</main>}>
-      <LoginContent />
+      <LoginContent searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function LoginContent() {
+async function LoginContent({ searchParams }: LoginPageProps) {
   const session = await auth();
   if (session?.user?.id) redirect("/");
-  return <AuthForm mode="login" />;
+  const params = await searchParams;
+  return (
+    <AuthForm
+      mode="login"
+      showRegistrationConfirmation={params.registered === "1"}
+    />
+  );
 }
