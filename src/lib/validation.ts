@@ -17,6 +17,12 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+export const mobileLoginSchema = loginSchema.strict();
+
+export const mobileRefreshSchema = z.object({
+  refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict();
+
 export const categoryCreateSchema = z.object({
   name: z.string().trim().min(1).max(60),
   color: z.string().regex(/^#[\da-fA-F]{6}$/).optional(),

@@ -1,7 +1,10 @@
 import { Prisma, type Budget, type Category, type Transaction, type TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
-type AnalyticsTransaction = Pick<Transaction, "id" | "merchant" | "amount" | "date" | "type" | "categoryId"> & {
+type AnalyticsTransaction = Pick<
+  Transaction,
+  "id" | "merchant" | "amount" | "date" | "type" | "categoryId" | "reviewStatus"
+> & {
   category: Pick<Category, "id" | "name" | "color"> | null;
 };
 
@@ -72,7 +75,10 @@ export function calculateDashboardAnalytics({
   categoryOptions: Pick<Category, "id" | "name" | "color">[];
 }): DashboardAnalytics {
   const { start, end } = monthBounds(month);
-  const currentMonthTransactions = transactions.filter(
+  const confirmedTransactions = transactions.filter(
+    (transaction) => transaction.reviewStatus === "CONFIRMED",
+  );
+  const currentMonthTransactions = confirmedTransactions.filter(
     (transaction) => transaction.date >= start && transaction.date < end,
   );
   const income = currentMonthTransactions
@@ -94,7 +100,7 @@ export function calculateDashboardAnalytics({
     });
   }
 
-  for (const transaction of transactions) {
+  for (const transaction of confirmedTransactions) {
     const key = monthKey(transaction.date);
     const monthTotal = totalsByMonth.get(key);
     if (monthTotal) {
@@ -161,7 +167,7 @@ export function calculateDashboardAnalytics({
           : 0,
       };
     }),
-    transactions: transactions.slice(0, 8).map((transaction) => ({
+    transactions: confirmedTransactions.slice(0, 8).map((transaction) => ({
       id: transaction.id,
       merchant: transaction.merchant,
       amount: amount(transaction.amount),
@@ -179,13 +185,14 @@ export async function getDashboardAnalytics(userId: string, month: string) {
   const { end } = monthBounds(month);
   const [transactions, lifetimeTotals, budgets, categoryOptions] = await Promise.all([
     prisma.transaction.findMany({
-      where: { userId, date: { gte: startOfTrend, lt: end } },
+      where: { userId, reviewStatus: "CONFIRMED", date: { gte: startOfTrend, lt: end } },
       select: {
         id: true,
         merchant: true,
         amount: true,
         date: true,
         type: true,
+        reviewStatus: true,
         categoryId: true,
         category: { select: { id: true, name: true, color: true } },
       },
@@ -193,7 +200,7 @@ export async function getDashboardAnalytics(userId: string, month: string) {
     }),
     prisma.transaction.groupBy({
       by: ["type"],
-      where: { userId, date: { lt: end } },
+      where: { userId, reviewStatus: "CONFIRMED", date: { lt: end } },
       _sum: { amount: true },
     }),
     prisma.budget.findMany({

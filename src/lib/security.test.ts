@@ -356,6 +356,7 @@ describe("authentication and ownership boundaries", () => {
       amount: 1000,
       date: new Date("2026-10-03T12:00:00.000Z"),
       type: "INCOME",
+      reviewStatus: "CONFIRMED",
       categoryId: null,
       category: null,
     };
@@ -383,7 +384,13 @@ describe("authentication and ownership boundaries", () => {
     const after = await request();
     expect((await after.json()).expenses).toBe(250);
     expect(prisma.transaction.findMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({ where: { userId: "user-a", date: expect.any(Object) } }),
+      expect.objectContaining({
+        where: {
+          userId: "user-a",
+          reviewStatus: "CONFIRMED",
+          date: expect.any(Object),
+        },
+      }),
     );
   });
 });
