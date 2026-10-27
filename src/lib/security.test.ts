@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Prisma } from "@prisma/client";
 
 const { auth, hash, prisma, verify } = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -150,7 +151,32 @@ describe("authentication and ownership boundaries", () => {
         }),
       }),
     );
-    expect(JSON.stringify(await response.json())).not.toContain("passwordHash");
+    expect(await response.json()).toEqual({ success: true });
+  });
+
+  it("returns the same public registration result for an existing email", async () => {
+    hash.mockResolvedValue("$argon2id$hashed");
+    prisma.user.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+        code: "P2002",
+        clientVersion: "7.10.1",
+      }),
+    );
+
+    const response = await register(
+      new Request("http://localhost/api/auth/register", {
+        method: "POST",
+        headers: { origin: "http://localhost", "content-type": "application/json" },
+        body: JSON.stringify({
+          name: "Taylor Example",
+          email: "taylor@example.com",
+          password: "StrongPassword123",
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ success: true });
   });
 
   it("uses a generic result for invalid credentials", async () => {
@@ -330,6 +356,7 @@ describe("authentication and ownership boundaries", () => {
       amount: 1000,
       date: new Date("2026-10-03T12:00:00.000Z"),
       type: "INCOME",
+      reviewStatus: "CONFIRMED",
       categoryId: null,
       category: null,
     };
@@ -357,7 +384,13 @@ describe("authentication and ownership boundaries", () => {
     const after = await request();
     expect((await after.json()).expenses).toBe(250);
     expect(prisma.transaction.findMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({ where: { userId: "user-a", date: expect.any(Object) } }),
+      expect.objectContaining({
+        where: {
+          userId: "user-a",
+          reviewStatus: "CONFIRMED",
+          date: expect.any(Object),
+        },
+      }),
     );
   });
 });

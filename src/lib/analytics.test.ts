@@ -1,9 +1,16 @@
 import { Prisma, type TransactionType } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { calculateDashboardAnalytics, monthBounds } from "@/lib/analytics";
+import { calculateDashboardAnalytics, getDashboardAnalytics, monthBounds } from "@/lib/analytics";
 import { budgetUpsertSchema, transactionCreateSchema } from "@/lib/validation";
 
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const { prismaMock } = vi.hoisted(() => ({
+  prismaMock: {
+    transaction: { findMany: vi.fn(), groupBy: vi.fn() },
+    budget: { findMany: vi.fn() },
+    category: { findMany: vi.fn() },
+  },
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }));
 
 const foodCategory = {
   id: `c${"a".repeat(24)}`,
@@ -22,12 +29,14 @@ function transaction({
   date,
   amount,
   type,
+  reviewStatus = "CONFIRMED",
   category = foodCategory,
 }: {
   id: string;
   date: string;
   amount: number;
   type: TransactionType;
+  reviewStatus?: "CONFIRMED" | "NEEDS_REVIEW";
   category?: typeof foodCategory | null;
 }) {
   return {
@@ -36,6 +45,7 @@ function transaction({
     amount: new Prisma.Decimal(amount),
     date: new Date(date),
     type,
+    reviewStatus,
     categoryId: category?.id ?? null,
     category,
   };
@@ -102,6 +112,65 @@ describe("dashboard analytics calculations", () => {
       remaining: -25,
       percentage: 125,
     });
+  });
+
+  it("excludes NEEDS_REVIEW transactions from confirmed accounting while retaining CONFIRMED ones", () => {
+    const result = calculateDashboardAnalytics({
+      month: "2026-10",
+      transactions: [
+        transaction({ id: "confirmed-income", date: "2026-10-02T12:00:00.000Z", amount: 1000, type: "INCOME" }),
+        transaction({ id: "confirmed-expense", date: "2026-10-03T12:00:00.000Z", amount: 100, type: "EXPENSE" }),
+        transaction({ id: "review-income", date: "2026-10-04T12:00:00.000Z", amount: 800, type: "INCOME", reviewStatus: "NEEDS_REVIEW" }),
+        transaction({ id: "review-expense", date: "2026-10-05T12:00:00.000Z", amount: 50, type: "EXPENSE", reviewStatus: "NEEDS_REVIEW" }),
+      ],
+      lifetimeTotals: [
+        { type: "INCOME", amount: new Prisma.Decimal(1000) },
+        { type: "EXPENSE", amount: new Prisma.Decimal(100) },
+      ],
+      budgets: [
+        {
+          id: "budget-a",
+          categoryId: foodCategory.id,
+          limit: new Prisma.Decimal(200),
+          category: foodCategory,
+        },
+      ],
+      categoryOptions: [foodCategory],
+    });
+
+    expect(result).toMatchObject({
+      income: 1000,
+      expenses: 100,
+      balance: 900,
+      trend: expect.arrayContaining([
+        { month: "2026-10", income: 1000, expenses: 100 },
+      ]),
+      categories: [
+        { id: foodCategory.id, name: foodCategory.name, color: foodCategory.color, value: 100 },
+      ],
+      budgets: [{ spent: 100, remaining: 100, percentage: 50 }],
+    });
+    expect(result.transactions.map(({ id }) => id)).toEqual(["confirmed-income", "confirmed-expense"]);
+  });
+
+  it("queries only CONFIRMED transactions for dashboard totals and trends", async () => {
+    prismaMock.transaction.findMany.mockResolvedValue([]);
+    prismaMock.transaction.groupBy.mockResolvedValue([]);
+    prismaMock.budget.findMany.mockResolvedValue([]);
+    prismaMock.category.findMany.mockResolvedValue([]);
+
+    await getDashboardAnalytics("user-a", "2026-10");
+
+    expect(prismaMock.transaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: "user-a", reviewStatus: "CONFIRMED" }),
+      }),
+    );
+    expect(prismaMock.transaction.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: "user-a", reviewStatus: "CONFIRMED" }),
+      }),
+    );
   });
 
   it("calculates zero savings rate when the period has no income", () => {

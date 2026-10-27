@@ -17,6 +17,72 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+export const mobileLoginSchema = loginSchema.strict();
+
+export const mobileRefreshSchema = z.object({
+  refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict();
+
+const moneyAmountSchema = z.number()
+  .finite()
+  .positive()
+  .max(9999999999.99)
+  .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7, {
+    error: "Use no more than two decimal places",
+  });
+
+const autopilotTimestampSchema = z.iso.datetime({ offset: true });
+
+const autopilotCandidateSchema = z.object({
+  candidateId: z.string().min(1).max(100).regex(/^[A-Za-z0-9._:-]+$/),
+  sourceKind: z.enum(["SMS", "NOTIFICATION", "STATEMENT_IMPORT"]),
+  sourceEventId: z.string().min(1).max(120).regex(/^[A-Za-z0-9._:-]+$/).optional(),
+  merchant: z.string().trim().min(1).max(120),
+  amount: moneyAmountSchema,
+  currency: z.literal("INR"),
+  type: z.enum(["INCOME", "EXPENSE"]),
+  sourceTransactionAt: autopilotTimestampSchema.optional(),
+  detectedAt: autopilotTimestampSchema,
+  locationConsent: z.boolean(),
+  latitude: z.number().finite().min(-90).max(90).nullable().optional(),
+  longitude: z.number().finite().min(-180).max(180).nullable().optional(),
+}).strict().superRefine((candidate, context) => {
+  const hasLatitude = typeof candidate.latitude === "number";
+  const hasLongitude = typeof candidate.longitude === "number";
+  if (hasLatitude !== hasLongitude) {
+    context.addIssue({
+      code: "custom",
+      message: "Coordinates must be supplied together",
+      path: [hasLatitude ? "longitude" : "latitude"],
+    });
+  }
+  if ((hasLatitude || hasLongitude) && !candidate.locationConsent) {
+    context.addIssue({
+      code: "custom",
+      message: "Location consent is required",
+      path: ["locationConsent"],
+    });
+  }
+});
+
+export const autopilotSyncSchema = z.object({
+  candidates: z.array(autopilotCandidateSchema).min(1).max(25),
+}).strict();
+
+export const smartConfirmSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("confirm") }).strict(),
+  z.object({ action: z.literal("review_later") }).strict(),
+  z.object({
+    action: z.literal("correct"),
+    merchant: z.string().trim().min(1).max(120),
+    amount: moneyAmountSchema,
+    currency: z.literal("INR"),
+    type: z.enum(["INCOME", "EXPENSE"]),
+    categoryId: z.union([z.string().cuid(), z.null()]).optional(),
+    sourceTransactionAt: autopilotTimestampSchema.optional(),
+  }).strict(),
+]);
+
 export const categoryCreateSchema = z.object({
   name: z.string().trim().min(1).max(60),
   color: z.string().regex(/^#[\da-fA-F]{6}$/).optional(),
@@ -26,14 +92,6 @@ export const categoryUpdateSchema = categoryCreateSchema.partial().refine(
   (value) => Object.keys(value).length > 0,
   "At least one field is required",
 );
-
-const moneyAmountSchema = z.number()
-  .finite()
-  .positive()
-  .max(9999999999.99)
-  .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7, {
-    error: "Use no more than two decimal places",
-  });
 
 const dateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   const date = new Date(`${value}T00:00:00.000Z`);
