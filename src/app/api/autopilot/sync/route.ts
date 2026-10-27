@@ -47,6 +47,7 @@ function fingerprint(input: {
 }
 
 async function possibleFingerprintMatch(
+  transactionClient: Prisma.TransactionClient,
   userId: string,
   candidate: {
     merchant: string;
@@ -60,7 +61,7 @@ async function possibleFingerprintMatch(
   const timestamp = new Date(candidate.sourceTransactionAt ?? candidate.detectedAt);
   const minuteStart = new Date(Math.floor(timestamp.getTime() / 60_000) * 60_000);
   const minuteEnd = new Date(minuteStart.getTime() + 60_000);
-  const matches = await prisma.transaction.findMany({
+  const matches = await transactionClient.transaction.findMany({
     where: {
       userId,
       ...(excludeTransactionId ? { id: { not: excludeTransactionId } } : {}),
@@ -114,70 +115,87 @@ export async function POST(request: Request) {
   const results = [];
   for (const candidate of parsed.data.candidates) {
     const externalId = externalIdForCandidate(candidate);
-    const existing = await prisma.transaction.findFirst({
-      where: { userId, externalId },
-      select: { id: true, reviewStatus: true },
-    });
-    if (existing) {
-      const possibleDuplicates = await possibleFingerprintMatch(
-        userId,
-        candidate,
-        existing.id,
-      );
-      results.push({
-        candidateId: candidate.candidateId,
-        transactionId: existing.id,
-        reviewStatus: existing.reviewStatus,
-        created: false,
-        possibleDuplicate: possibleDuplicates.transactionIds.length > 0 || possibleDuplicates.truncated,
-        possibleDuplicateTransactionIds: possibleDuplicates.transactionIds,
-      });
-      continue;
-    }
-
-    const possibleDuplicates = await possibleFingerprintMatch(userId, candidate);
     const sourceTransactionAt = candidate.sourceTransactionAt
       ? new Date(candidate.sourceTransactionAt)
       : null;
     const detectedAt = new Date(candidate.detectedAt);
     const reportingDate = sourceTransactionAt ?? detectedAt;
+    const candidateFingerprint = fingerprint({
+      merchant: candidate.merchant,
+      amount: candidate.amount,
+      type: candidate.type,
+      timestamp: sourceTransactionAt ?? detectedAt,
+    });
+    const lockKey = `spendwise:autopilot:${userId}:${candidateFingerprint}`;
 
     try {
-      const transaction = await prisma.transaction.create({
-        data: {
+      const result = await prisma.$transaction(async (transactionClient) => {
+        await transactionClient.$queryRaw`
+          SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))
+        `;
+
+        const existing = await transactionClient.transaction.findFirst({
+          where: { userId, externalId },
+          select: { id: true, reviewStatus: true },
+        });
+        if (existing) {
+          const possibleDuplicates = await possibleFingerprintMatch(
+            transactionClient,
+            userId,
+            candidate,
+            existing.id,
+          );
+          return {
+            transaction: existing,
+            created: false,
+            possibleDuplicates,
+          };
+        }
+
+        const possibleDuplicates = await possibleFingerprintMatch(
+          transactionClient,
           userId,
-          externalId,
-          sourceKind: candidate.sourceKind,
-          merchant: candidate.merchant,
-          amount: new Prisma.Decimal(String(candidate.amount)),
-          type: candidate.type,
-          reviewStatus: "NEEDS_REVIEW",
-          date: reportingDate,
-          sourceTransactionAt,
-          sourceTransactionAtOriginal: candidate.sourceTransactionAt ?? null,
-          detectedAt,
-          locationLatitude:
-            candidate.locationConsent && typeof candidate.latitude === "number"
-              ? new Prisma.Decimal(String(candidate.latitude))
-              : null,
-          locationLongitude:
-            candidate.locationConsent && typeof candidate.longitude === "number"
-              ? new Prisma.Decimal(String(candidate.longitude))
-              : null,
-          locationCapturedAt:
-            candidate.locationConsent && typeof candidate.latitude === "number"
-              ? detectedAt
-              : null,
-        },
-        select: { id: true, reviewStatus: true },
+          candidate,
+        );
+        const transaction = await transactionClient.transaction.create({
+          data: {
+            userId,
+            externalId,
+            sourceKind: candidate.sourceKind,
+            merchant: candidate.merchant,
+            amount: new Prisma.Decimal(String(candidate.amount)),
+            type: candidate.type,
+            reviewStatus: "NEEDS_REVIEW",
+            date: reportingDate,
+            sourceTransactionAt,
+            sourceTransactionAtOriginal: candidate.sourceTransactionAt ?? null,
+            detectedAt,
+            locationLatitude:
+              candidate.locationConsent && typeof candidate.latitude === "number"
+                ? new Prisma.Decimal(String(candidate.latitude))
+                : null,
+            locationLongitude:
+              candidate.locationConsent && typeof candidate.longitude === "number"
+                ? new Prisma.Decimal(String(candidate.longitude))
+                : null,
+            locationCapturedAt:
+              candidate.locationConsent && typeof candidate.latitude === "number"
+                ? detectedAt
+                : null,
+          },
+          select: { id: true, reviewStatus: true },
+        });
+        return { transaction, created: true, possibleDuplicates };
       });
       results.push({
         candidateId: candidate.candidateId,
-        transactionId: transaction.id,
-        reviewStatus: transaction.reviewStatus,
-        created: true,
-        possibleDuplicate: possibleDuplicates.transactionIds.length > 0 || possibleDuplicates.truncated,
-        possibleDuplicateTransactionIds: possibleDuplicates.transactionIds,
+        transactionId: result.transaction.id,
+        reviewStatus: result.transaction.reviewStatus,
+        created: result.created,
+        possibleDuplicate:
+          result.possibleDuplicates.transactionIds.length > 0 ||
+          result.possibleDuplicates.truncated,
+        possibleDuplicateTransactionIds: result.possibleDuplicates.transactionIds,
       });
     } catch (error) {
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
@@ -188,10 +206,8 @@ export async function POST(request: Request) {
         select: { id: true, reviewStatus: true },
       });
       if (!raced) throw error;
-      const possibleRacedDuplicates = await possibleFingerprintMatch(
-        userId,
-        candidate,
-        raced.id,
+      const possibleRacedDuplicates = await prisma.$transaction((transactionClient) =>
+        possibleFingerprintMatch(transactionClient, userId, candidate, raced.id),
       );
       results.push({
         candidateId: candidate.candidateId,

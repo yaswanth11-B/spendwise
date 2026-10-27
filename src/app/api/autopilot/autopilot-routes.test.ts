@@ -1,18 +1,27 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { authenticate, prisma } = vi.hoisted(() => ({
-  authenticate: vi.fn(),
-  prisma: {
-    transaction: {
-      findFirst: vi.fn(),
-      findMany: vi.fn(),
-      create: vi.fn(),
-      updateMany: vi.fn(),
+const { authenticate, prisma, transactionClient } = vi.hoisted(() => {
+  const transaction = {
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    updateMany: vi.fn(),
+  };
+  const transactionClient = {
+    $queryRaw: vi.fn(),
+    transaction,
+  };
+  return {
+    authenticate: vi.fn(),
+    transactionClient,
+    prisma: {
+      $transaction: vi.fn(),
+      transaction,
+      category: { findFirst: vi.fn() },
     },
-    category: { findFirst: vi.fn() },
-  },
-}));
+  };
+});
 
 vi.mock("@/lib/mobile-auth", () => ({
   authenticatedMobileUserId: authenticate,
@@ -60,6 +69,7 @@ describe("AutoPilot sync and SmartConfirm API", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     authenticate.mockResolvedValue("user-a");
+    prisma.$transaction.mockImplementation((callback) => callback(transactionClient));
     prisma.transaction.findFirst.mockResolvedValue(null);
     prisma.transaction.findMany.mockResolvedValue([]);
     prisma.transaction.create.mockResolvedValue({
@@ -142,6 +152,7 @@ describe("AutoPilot sync and SmartConfirm API", () => {
     const secondBody = await second.json();
 
     expect(prisma.transaction.create).toHaveBeenCalledOnce();
+    expect(transactionClient.$queryRaw).toHaveBeenCalled();
     expect(firstBody.results[0].reviewStatus).toBe("NEEDS_REVIEW");
     expect(secondBody.results[0]).toMatchObject({
       transactionId,
