@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { authenticatedUserId, isSameOrigin, privateJson } from "@/lib/api-auth";
 import { prisma } from "@/lib/prisma";
 import { resourceIdSchema, transactionUpdateSchema } from "@/lib/validation";
+import {
+  TransactionLinkError,
+  validateTransactionLinks,
+} from "@/lib/transaction-links";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -59,24 +63,58 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (!category) return NextResponse.json({ error: "Category not found" }, { status: 404 });
   }
 
-  const result = await prisma.transaction.updateMany({
-    where: { id, userId },
-    data: {
-      ...parsed.data,
-      amount: parsed.data.amount,
-      type: parsed.data.type,
-      date: parsed.data.date ? new Date(parsed.data.date) : undefined,
-    },
-  });
-  if (result.count === 0) {
+  let transaction;
+  try {
+    transaction = await prisma.$transaction(async (transactionClient) => {
+      const current = await transactionClient.transaction.findFirst({
+        where: { id, userId },
+      });
+      if (!current) return null;
+      const values = { ...current, ...parsed.data };
+      const links = await validateTransactionLinks(
+        transactionClient,
+        userId,
+        values,
+      );
+      if (typeof values.categoryId === "string") {
+        const category = await transactionClient.category.findFirst({
+          where: { id: values.categoryId, userId },
+          select: { id: true },
+        });
+        if (!category) throw new Error("TRANSACTION_CATEGORY_NOT_FOUND");
+      }
+      return transactionClient.transaction.update({
+        where: { id },
+        data: {
+          ...parsed.data,
+          ...links,
+          date: parsed.data.date ? new Date(parsed.data.date) : undefined,
+        },
+        include: { category: true },
+      });
+    });
+  } catch (error) {
+    if (error instanceof TransactionLinkError) {
+      const status = error.kind === "amount" ? 400 : 404;
+      return privateJson(
+        { error: error.kind === "amount"
+          ? "Adjustment exceeds the original transaction amount"
+          : error.kind === "account"
+            ? "Financial account not found"
+            : "Original transaction not found or incompatible" },
+        { status },
+      );
+    }
+    if (error instanceof Error && error.message === "TRANSACTION_CATEGORY_NOT_FOUND") {
+      return NextResponse.json({ error: "Category not found" }, { status: 404 });
+    }
+    throw error;
+  }
+  if (!transaction) {
     return NextResponse.json({ error: "Transaction not found" }, { status: 404 });
   }
-  const transaction = await prisma.transaction.findFirst({
-    where: { id, userId },
-    include: { category: true },
-  });
   return privateJson({
-    transaction: transaction && { ...transaction, amount: Number(transaction.amount) },
+    transaction: { ...transaction, amount: Number(transaction.amount) },
   });
 }
 

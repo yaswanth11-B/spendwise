@@ -1,0 +1,27 @@
+# Gradle wrapper JAR is required by other machines
+/.gradle/
+
+# Android build output
+/build/
+**/build/
+
+# Local Android SDK configuration
+/local.properties
+
+# Signing credentials - NEVER COMMIT
+key.properties
+**/*.keystore
+**/*.jks
+
+# Generated Flutter plugin registration
+GeneratedPluginRegistrant.java
+
+# Native build cache
+.cxx/
+
+# IDE files
+*.iml
+.idea/
+
+# Local emulator screenshots and test artifacts
+/artifacts/

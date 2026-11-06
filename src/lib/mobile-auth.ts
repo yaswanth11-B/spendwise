@@ -5,7 +5,7 @@ import { loginSchema } from "@/lib/validation";
 
 const ACCESS_TOKEN_LIFETIME_MS = 15 * 60 * 1000;
 const REFRESH_TOKEN_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MOBILE_AUTH_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_ATTEMPT_LIMIT = 8;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const DUMMY_PASSWORD_HASH =
@@ -19,21 +19,34 @@ function tokenHash(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function loginRateLimitKey(email: string) {
+function mobileRateLimitKey(action: "login" | "register", email: string) {
   const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET;
   if (!secret) {
     throw new Error("AUTH_SECRET must be configured for mobile authentication.");
   }
   return createHmac("sha256", secret)
-    .update(`spendwise:mobile-login:${email}`)
+    .update(`spendwise:mobile-${action}:${email}`)
     .digest("hex");
 }
 
 export async function consumeMobileLoginAttempt(email: string, now = new Date()) {
-  const windowStart = new Date(now.getTime() - LOGIN_WINDOW_MS);
+  return consumeMobileAccountAttempt("login", email, LOGIN_ATTEMPT_LIMIT, now);
+}
+
+export async function consumeMobileRegistrationAttempt(email: string, now = new Date()) {
+  return consumeMobileAccountAttempt("register", email, 3, now);
+}
+
+async function consumeMobileAccountAttempt(
+  action: "login" | "register",
+  email: string,
+  attemptLimit: number,
+  now: Date,
+) {
+  const windowStart = new Date(now.getTime() - MOBILE_AUTH_WINDOW_MS);
   const rows = await prisma.$queryRaw<{ attempts: number }[]>`
     INSERT INTO "MobileAuthRateLimit" ("key", "attempts", "windowStartedAt")
-    VALUES (${loginRateLimitKey(email)}, 1, ${now})
+    VALUES (${mobileRateLimitKey(action, email)}, 1, ${now})
     ON CONFLICT ("key") DO UPDATE SET
       "attempts" = CASE
         WHEN "MobileAuthRateLimit"."windowStartedAt" <= ${windowStart} THEN 1
@@ -45,12 +58,12 @@ export async function consumeMobileLoginAttempt(email: string, now = new Date())
       END
     RETURNING "attempts"
   `;
-  return Number(rows[0]?.attempts ?? LOGIN_ATTEMPT_LIMIT + 1) <= LOGIN_ATTEMPT_LIMIT;
+  return Number(rows[0]?.attempts ?? attemptLimit + 1) <= attemptLimit;
 }
 
 async function clearMobileLoginAttempts(email: string) {
   await prisma.mobileAuthRateLimit.deleteMany({
-    where: { key: loginRateLimitKey(email) },
+    where: { key: mobileRateLimitKey("login", email) },
   });
 }
 

@@ -14,8 +14,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { insights } from "@/data/dashboard";
-import type { DashboardAnalytics } from "@/lib/analytics";
+import type { DashboardAnalytics, DashboardInsight } from "@/lib/analytics";
 import RecurringExpensesPanel from "@/components/recurring-expenses-panel";
 import TransactionImportPanel from "@/components/transaction-import-panel";
 import AiAnalystPanel from "@/components/ai-analyst-panel";
@@ -648,7 +647,7 @@ function CategoryEditor({
   );
 }
 
-function InsightCard({ insight }: { insight: (typeof insights)[number] }) {
+function InsightCard({ insight }: { insight: DashboardInsight }) {
   return (
     <article className={`insight-card ${insight.tone}`}>
       <div className="insight-top">
@@ -658,12 +657,12 @@ function InsightCard({ insight }: { insight: (typeof insights)[number] }) {
       </div>
       <h3>{insight.title}</h3>
       <p>{insight.description}</p>
-      <a href="#insights">See your insight <Icon name="arrow-up-right" size={14} /></a>
+      <a href={insight.href}>See your insight <Icon name="arrow-up-right" size={14} /></a>
     </article>
   );
 }
 
-function InsightsPanel() {
+function InsightsPanel({ insights }: { insights: DashboardInsight[] }) {
   return (
     <section className="insights-section" id="insights" aria-labelledby="insights-title">
       <div className="section-heading">
@@ -671,7 +670,7 @@ function InsightsPanel() {
           <span className="eyebrow">A LITTLE MORE CLARITY</span>
           <h2 id="insights-title"><Icon name="sparkles" size={20} /> Your money, made clearer</h2>
         </div>
-        <span className="illustrative-label">Illustrative insights</span>
+        <span className="illustrative-label">Based on confirmed data</span>
       </div>
       <div className="insights-grid">{insights.map((insight) => <InsightCard insight={insight} key={insight.title} />)}</div>
     </section>
@@ -815,7 +814,7 @@ export default function Dashboard({
           <TransactionImportPanel onImported={() => reloadAnalytics(month)} />
           <RecurringExpensesPanel categories={data.categoryOptions} />
           <AiAnalystPanel />
-          <InsightsPanel />
+          <InsightsPanel insights={data.insights} />
           <footer className="dashboard-footer">
             <span>Made for your next good money decision.</span>
             <span>Spendwise <i>·</i> Personal finance, with perspective.</span>

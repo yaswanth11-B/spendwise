@@ -28,6 +28,7 @@ const { auth, hash, prisma, verify } = vi.hoisted(() => ({
       upsert: vi.fn(),
       updateMany: vi.fn(),
     },
+    recurringExpense: { aggregate: vi.fn() },
   },
 }));
 
@@ -364,6 +365,10 @@ describe("authentication and ownership boundaries", () => {
     prisma.transaction.groupBy.mockResolvedValue([{ type: "INCOME", _sum: { amount: 1000 } }]);
     prisma.budget.findMany.mockResolvedValue([]);
     prisma.category.findMany.mockResolvedValue([]);
+    prisma.recurringExpense.aggregate.mockResolvedValue({
+      _count: { _all: 0 },
+      _sum: { amount: null },
+    });
     const request = () =>
       getDashboard(new Request("http://localhost/api/dashboard?month=2026-10"));
 

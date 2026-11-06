@@ -5,6 +5,10 @@ import {
   transactionCreateSchema,
   transactionQuerySchema,
 } from "@/lib/validation";
+import {
+  TransactionLinkError,
+  validateTransactionLinks,
+} from "@/lib/transaction-links";
 
 export async function GET(request: Request) {
   const userId = await authenticatedUserId();
@@ -26,6 +30,9 @@ export async function GET(request: Request) {
       userId,
       ...(parsedQuery.data.categoryId ? { categoryId: parsedQuery.data.categoryId } : {}),
       ...(parsedQuery.data.type ? { type: parsedQuery.data.type } : {}),
+      ...(parsedQuery.data.classification
+        ? { classification: parsedQuery.data.classification }
+        : {}),
     },
     include: { category: true },
     orderBy: { date: "desc" },
@@ -71,18 +78,38 @@ export async function POST(request: Request) {
     if (!category) return NextResponse.json({ error: "Category not found" }, { status: 404 });
   }
 
-  const transaction = await prisma.transaction.create({
-    data: {
-      userId,
-      merchant: parsed.data.merchant,
-      description: parsed.data.description,
-      amount: parsed.data.amount,
-      type: parsed.data.type,
-      date: parsed.data.date ? new Date(parsed.data.date) : undefined,
-      categoryId: parsed.data.categoryId,
-    },
-    include: { category: true },
-  });
+  let transaction;
+  try {
+    transaction = await prisma.$transaction(async (transactionClient) => {
+      const links = await validateTransactionLinks(
+        transactionClient,
+        userId,
+        parsed.data,
+      );
+      return transactionClient.transaction.create({
+        data: {
+          ...parsed.data,
+          ...links,
+          userId,
+          date: parsed.data.date ? new Date(parsed.data.date) : undefined,
+        },
+        include: { category: true },
+      });
+    });
+  } catch (error) {
+    if (error instanceof TransactionLinkError) {
+      const status = error.kind === "amount" ? 400 : 404;
+      return privateJson(
+        { error: error.kind === "amount"
+          ? "Adjustment exceeds the original transaction amount"
+          : error.kind === "account"
+            ? "Financial account not found"
+            : "Original transaction not found or incompatible" },
+        { status },
+      );
+    }
+    throw error;
+  }
   return privateJson(
     { transaction: { ...transaction, amount: Number(transaction.amount) } },
     { status: 201 },

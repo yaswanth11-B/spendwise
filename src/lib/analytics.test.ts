@@ -1,4 +1,4 @@
-import { Prisma, type TransactionType } from "@prisma/client";
+import { Prisma, type TransactionClassification, type TransactionType } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { calculateDashboardAnalytics, getDashboardAnalytics, monthBounds } from "@/lib/analytics";
 import { budgetUpsertSchema, transactionCreateSchema } from "@/lib/validation";
@@ -8,6 +8,7 @@ const { prismaMock } = vi.hoisted(() => ({
     transaction: { findMany: vi.fn(), groupBy: vi.fn() },
     budget: { findMany: vi.fn() },
     category: { findMany: vi.fn() },
+    recurringExpense: { aggregate: vi.fn() },
   },
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }));
@@ -29,6 +30,7 @@ function transaction({
   date,
   amount,
   type,
+  classification = "PAYMENT",
   reviewStatus = "CONFIRMED",
   category = foodCategory,
 }: {
@@ -36,7 +38,8 @@ function transaction({
   date: string;
   amount: number;
   type: TransactionType;
-  reviewStatus?: "CONFIRMED" | "NEEDS_REVIEW";
+  classification?: TransactionClassification;
+  reviewStatus?: "CONFIRMED" | "NEEDS_REVIEW" | "REJECTED";
   category?: typeof foodCategory | null;
 }) {
   return {
@@ -45,6 +48,7 @@ function transaction({
     amount: new Prisma.Decimal(amount),
     date: new Date(date),
     type,
+    classification,
     reviewStatus,
     categoryId: category?.id ?? null,
     category,
@@ -69,8 +73,8 @@ describe("dashboard analytics calculations", () => {
         transaction({ id: "last-month", date: "2026-09-30T23:59:00.000Z", amount: 1000, type: "EXPENSE", category: shoppingCategory }),
       ],
       lifetimeTotals: [
-        { type: "INCOME", amount: new Prisma.Decimal(20000) },
-        { type: "EXPENSE", amount: new Prisma.Decimal(6000) },
+        { type: "INCOME", classification: "PAYMENT", amount: new Prisma.Decimal(20000) },
+        { type: "EXPENSE", classification: "PAYMENT", amount: new Prisma.Decimal(6000) },
       ],
       budgets: [],
       categoryOptions: [foodCategory, shoppingCategory],
@@ -114,6 +118,143 @@ describe("dashboard analytics calculations", () => {
     });
   });
 
+  it("excludes transfers, nets refunds and reversals, and ignores unresolved rows", () => {
+    const result = calculateDashboardAnalytics({
+      month: "2026-10",
+      transactions: [
+        transaction({ id: "payroll", date: "2026-10-02T12:00:00.000Z", amount: 5000, type: "INCOME" }),
+        transaction({ id: "purchase", date: "2026-10-03T12:00:00.000Z", amount: 750, type: "EXPENSE" }),
+        transaction({
+          id: "refund",
+          date: "2026-10-04T12:00:00.000Z",
+          amount: 100,
+          type: "INCOME",
+          classification: "REFUND",
+        }),
+        transaction({
+          id: "reversal",
+          date: "2026-10-05T12:00:00.000Z",
+          amount: 50,
+          type: "EXPENSE",
+          classification: "REVERSAL",
+        }),
+        transaction({
+          id: "transfer",
+          date: "2026-10-06T12:00:00.000Z",
+          amount: 2000,
+          type: "EXPENSE",
+          classification: "TRANSFER",
+        }),
+        transaction({
+          id: "pending",
+          date: "2026-10-07T12:00:00.000Z",
+          amount: 900,
+          type: "INCOME",
+          reviewStatus: "NEEDS_REVIEW",
+        }),
+        transaction({
+          id: "rejected",
+          date: "2026-10-08T12:00:00.000Z",
+          amount: 1000,
+          type: "EXPENSE",
+          reviewStatus: "REJECTED",
+        }),
+      ],
+      lifetimeTotals: [
+        { type: "INCOME", classification: "PAYMENT", amount: 5000 },
+        { type: "INCOME", classification: "REFUND", amount: 100 },
+        { type: "EXPENSE", classification: "PAYMENT", amount: 750 },
+        { type: "EXPENSE", classification: "REVERSAL", amount: 50 },
+        { type: "EXPENSE", classification: "TRANSFER", amount: 2000 },
+      ],
+      budgets: [],
+      categoryOptions: [foodCategory],
+    });
+
+    expect(result).toMatchObject({
+      income: 5000,
+      expenses: 600,
+      balance: 4400,
+      trend: expect.arrayContaining([
+        { month: "2026-10", income: 5000, expenses: 600 },
+      ]),
+      categories: [
+        { id: foodCategory.id, name: foodCategory.name, color: foodCategory.color, value: 600 },
+      ],
+    });
+  });
+
+  it("builds confirmed-data spending and budget insights", () => {
+    const result = calculateDashboardAnalytics({
+      month: "2026-10",
+      transactions: [
+        transaction({ id: "food", date: "2026-10-03T12:00:00.000Z", amount: 125, type: "EXPENSE" }),
+        transaction({ id: "income", date: "2026-10-04T12:00:00.000Z", amount: 500, type: "INCOME" }),
+      ],
+      lifetimeTotals: [],
+      budgets: [
+        {
+          id: "budget-a",
+          categoryId: foodCategory.id,
+          limit: new Prisma.Decimal(100),
+          category: foodCategory,
+        },
+      ],
+      categoryOptions: [foodCategory],
+      upcomingRecurring: { count: 2, amount: 800 },
+    });
+
+    expect(result.insights[0]).toMatchObject({
+      title: `Your top category is ${foodCategory.name}`,
+      description: expect.stringContaining("₹125"),
+    });
+    expect(result.insights[1]).toMatchObject({
+      title: `${foodCategory.name} is over budget`,
+      description: expect.stringContaining("₹25"),
+      href: "#budgets",
+    });
+    expect(result.insights[1].description).toContain(
+      "2 active recurring payment(s) have their next due date in the next 30 days",
+    );
+  });
+
+  it("flags a large expense only against enough confirmed 90-day history", () => {
+    const result = calculateDashboardAnalytics({
+      month: "2026-10",
+      transactions: [
+        transaction({ id: "baseline-one", date: "2026-07-10T12:00:00.000Z", amount: 100, type: "EXPENSE" }),
+        transaction({ id: "baseline-two", date: "2026-08-10T12:00:00.000Z", amount: 200, type: "EXPENSE" }),
+        transaction({ id: "baseline-three", date: "2026-09-10T12:00:00.000Z", amount: 300, type: "EXPENSE" }),
+        transaction({ id: "large-expense", date: "2026-10-03T12:00:00.000Z", amount: 1000, type: "EXPENSE" }),
+      ],
+      lifetimeTotals: [],
+      budgets: [],
+      categoryOptions: [foodCategory],
+    });
+
+    expect(result.insights[0]).toMatchObject({
+      title: "Potentially unusual expense",
+      description: expect.stringContaining("3× the median of 3 confirmed expenses"),
+      metric: "5.0× MEDIAN",
+    });
+  });
+
+  it("does not claim an unusual expense without three prior confirmed expenses", () => {
+    const result = calculateDashboardAnalytics({
+      month: "2026-10",
+      transactions: [
+        transaction({ id: "baseline-one", date: "2026-09-10T12:00:00.000Z", amount: 100, type: "EXPENSE" }),
+        transaction({ id: "baseline-two", date: "2026-09-20T12:00:00.000Z", amount: 200, type: "EXPENSE" }),
+        transaction({ id: "large-expense", date: "2026-10-03T12:00:00.000Z", amount: 5000, type: "EXPENSE" }),
+      ],
+      lifetimeTotals: [],
+      budgets: [],
+      categoryOptions: [foodCategory],
+    });
+
+    expect(result.insights[0].title).toBe(`Your top category is ${foodCategory.name}`);
+  });
+
   it("excludes NEEDS_REVIEW transactions from confirmed accounting while retaining CONFIRMED ones", () => {
     const result = calculateDashboardAnalytics({
       month: "2026-10",
@@ -124,8 +265,8 @@ describe("dashboard analytics calculations", () => {
         transaction({ id: "review-expense", date: "2026-10-05T12:00:00.000Z", amount: 50, type: "EXPENSE", reviewStatus: "NEEDS_REVIEW" }),
       ],
       lifetimeTotals: [
-        { type: "INCOME", amount: new Prisma.Decimal(1000) },
-        { type: "EXPENSE", amount: new Prisma.Decimal(100) },
+        { type: "INCOME", classification: "PAYMENT", amount: new Prisma.Decimal(1000) },
+        { type: "EXPENSE", classification: "PAYMENT", amount: new Prisma.Decimal(100) },
       ],
       budgets: [
         {
@@ -158,6 +299,10 @@ describe("dashboard analytics calculations", () => {
     prismaMock.transaction.groupBy.mockResolvedValue([]);
     prismaMock.budget.findMany.mockResolvedValue([]);
     prismaMock.category.findMany.mockResolvedValue([]);
+    prismaMock.recurringExpense.aggregate.mockResolvedValue({
+      _count: { _all: 0 },
+      _sum: { amount: null },
+    });
 
     await getDashboardAnalytics("user-a", "2026-10");
 
@@ -169,6 +314,11 @@ describe("dashboard analytics calculations", () => {
     expect(prismaMock.transaction.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ userId: "user-a", reviewStatus: "CONFIRMED" }),
+      }),
+    );
+    expect(prismaMock.recurringExpense.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ userId: "user-a", isActive: true }),
       }),
     );
   });
@@ -216,5 +366,43 @@ describe("dashboard analytics calculations", () => {
       month: "2026-13",
       limit: 100,
     }).success).toBe(false);
+  });
+
+  it("requires distinct owned-account identifiers and a purpose for transfers", () => {
+    const base = {
+      merchant: "Account transfer",
+      amount: 100,
+      type: "EXPENSE" as const,
+      classification: "TRANSFER" as const,
+    };
+    expect(transactionCreateSchema.safeParse(base).success).toBe(false);
+    expect(transactionCreateSchema.safeParse({
+      ...base,
+      sourceAccountId: `c${"a".repeat(24)}`,
+      destinationAccountId: `c${"a".repeat(24)}`,
+      transferPurpose: "SAVINGS",
+    }).success).toBe(false);
+    expect(transactionCreateSchema.safeParse({
+      ...base,
+      sourceAccountId: `c${"a".repeat(24)}`,
+      destinationAccountId: `c${"b".repeat(24)}`,
+      transferPurpose: "SAVINGS",
+    }).success).toBe(true);
+  });
+
+  it("requires original-payment linkage for refunds and reversals", () => {
+    expect(transactionCreateSchema.safeParse({
+      merchant: "Refund",
+      amount: 25,
+      type: "INCOME",
+      classification: "REFUND",
+    }).success).toBe(false);
+    expect(transactionCreateSchema.safeParse({
+      merchant: "Reversal",
+      amount: 25,
+      type: "EXPENSE",
+      classification: "REVERSAL",
+      reversalOfId: `c${"a".repeat(24)}`,
+    }).success).toBe(true);
   });
 });
